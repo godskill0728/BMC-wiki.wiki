@@ -336,6 +336,66 @@ helm upgrade --install cli-monitor . \
     --timeout 5m
 ```
 
+#### Helm Install 實際執行流程
+
+當執行 `helm install` 時，以下是實際發生的事情：
+
+```
+Helm Install 命令
+    ↓
+步驟 1: Helm 創建 Kubernetes 資源
+    ├─ ConfigMap: cli-monitor-scripts（包含 bash hooks script）
+    ├─ ServiceAccount: cli-monitor
+    └─ DaemonSet: cli-monitor（每個節點一個 Pod）
+    ↓
+步驟 2: DaemonSet 在每個節點啟動 Pod
+    Node: inteladminrack02
+      ↓
+    Pod: cli-monitor-xxxxx 啟動
+      ↓
+    InitContainer "setup" 開始執行
+    ↓
+步驟 3: InitContainer 安裝元件到主機
+    ├─ 複製 bash hooks: /host/etc/profile.d/cli_monitor.sh ✅
+    ├─ 安裝 jq: apt-get install jq（寫入主機）✅
+    ├─ 建立目錄: mkdir -p /host/var/log/cli_commands（權限 1777）✅
+    └─ 下載 kafka-python: pip install 到 emptyDir volume
+    ↓
+步驟 4: Monitor 容器開始運作
+    ├─ 使用主機 Python: /host/usr/bin/python3
+    ├─ 載入 kafka-python: 從 emptyDir volume（PYTHONPATH）
+    ├─ 監控目錄: /var/log/cli_commands/
+    └─ 傳送到 Kafka: kafka.kafka:9092
+    ↓
+步驟 5: 使用者下次登入時自動啟用
+    ssh intel@inteladminrack02
+      ↓
+    bash 讀取 /etc/profile.d/*.sh
+      ↓
+    cli_monitor.sh 被自動載入
+      ↓
+    DEBUG trap 和 PROMPT_COMMAND 啟用 ✅
+    監控開始運作
+```
+
+**關鍵點**：
+- ✅ **Bash hooks** - 安裝在**主機**上（持久化，即使 Pod 刪除仍存在）
+- ✅ **jq** - 安裝在**主機**上（bash hooks 需要使用）
+- ✅ **日誌目錄** - 建立在**主機**上（用戶命令寫入位置）
+- ⚠️ **kafka-python** - 安裝在**容器 volume**（隔離環境，Pod 重啟會重裝）
+- ⚠️ **Monitor 容器** - 使用**主機 Python** + **容器 kafka-python**（混合模式）
+
+**重要提醒**：
+```bash
+# 即使執行 helm uninstall，主機上的檔案仍會保留
+helm uninstall cli-monitor -n default
+
+# 需要手動清理主機上的檔案
+ssh intel@inteladminrack02
+sudo rm /etc/profile.d/cli_monitor.sh
+sudo rm -rf /var/log/cli_commands/
+```
+
 ### 步驟 5：驗證部署
 
 ```bash
