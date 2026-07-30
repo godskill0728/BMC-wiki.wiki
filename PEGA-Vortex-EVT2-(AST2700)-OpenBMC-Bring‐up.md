@@ -1,4 +1,4 @@
-# PEGA Vortex EVT2 (AST2700) OpenBMC Bring-up
+# PEGA Vortex EVT2 (AST2700) OpenBMC Bring-up 進度報告
 
 **日期**：2026-07-22（初版）／**2026-07-29 更新**（VR sensor 自動上線、mp5990/bus57 補齊）
 **板子**：PEGA Vortex EVT2 / AST2700A1-DCSCM
@@ -253,7 +253,7 @@ grep -c '^l' /tmp/pega_rofs_list.txt   # 符號連結 2002
 - [x] **mp5990 × 2（bus57）補齊** — 自寫獨立 `i2c-mux-pca9641` driver（正確仲裁協定），bus57 下游連通、mp5990×2 開機自動綁定並讀到有效值（hwmon 18→21，與原廠板一致）
 - [x] **mp5990 D-Bus 曝露** — 已自動上線（`PSUSensor` service 下 `PDBVR0/PDBVR1`，Volt/Curr/Pwr/Temp 均有效、`Functional=true`）
 - [x] **與原廠板同 power state 下逐項比對**（2026-07-30 完成，三板皆 `Chassis=Off / Host=Off` 同狀態）— 詳見「七、跨板同 power-state 逐項比對」。**硬體層（hwmon 21、VR/HSC/fan/temp i2c 綁定）與 PSUSensor(88)/HwmonTemp(10)/Fan(8) D-Bus sensor 三板 100% 一致**；比對出**唯一殘留缺口：ADC 電壓 rail sensor（我方 0 顆 vs 原廠 8~9 顆）**。
-- [ ] **（新缺口）ADCSensor 補齊** — 我方 `adcsensor` 有跑（PID 存活）、EM 也有 9 筆 ADC config，但產出 0 顆 voltage sensor；原廠產出 8~9 顆（`Volt_CPUP12V`/`Volt_CPUPVCCVNN`/`Volt_CPUAuxP5V`…，`PowerState=Always` 非電源閘控）。疑為 adcsensor binary 版本/config schema 或 iio 通道映射差異，待進一步診斷。
+- [x] **（新缺口）ADCSensor 補齊** — 根因已定位（2026-07-30）：**非 kernel/config 問題**，缺口在 **dbus-sensors 的 adcsensor 版本**（PEGA 為 SDR 客製版、依賴 `libshared_sdr.so`；我方為 stock 上游版）。**已用暫解實作完成並驗證（見「七、5」）**：新增 `adcsensor-prebuilt` install-only recipe 佈署原廠 binary+lib+unit，並在 `dbus-sensors_%.bbappend` 用 `PACKAGECONFIG:remove="adcsensor"` 停掉 stock 版；重燒 mtd4 後 ADCSensor 產出 8 顆、讀值正常、其他 sensor 無回歸（PSU88/HwmonTemp10/Fan8）。**再進一步（見「七、6」）將 ADC 命名對齊原廠**：改 `ast2700-dcscm.json` 的 `VCC_BAT`/`VCC_RTC_HPM` 為原廠單筆 `Volt_BMC_BAT_RTC`、重建重燒、並清除 EM 快取 `/var/configuration/system.json`，8 顆 ADC 現已逐字對齊原廠且讀值一致（`Volt_BMC_BAT_RTC` 3.048V vs 原廠 3.042V）。保留事項：binary blob 出貨授權評估；長期取源碼走正解。
 - [ ] 完整 image（含 u-boot）一致性驗證（出貨前）
 - [ ] 改動 commit 進版控
 
@@ -290,16 +290,97 @@ grep -c '^l' /tmp/pega_rofs_list.txt   # 符號連結 2002
 | voltage 類總數 | 22 | 30 | 差 ≈ ADC 的 8~9 顆 |
 | VR/HSC 命名 | `HPMVR0~5` + `PDBVR0/1` | 同 | ✅ 一致 |
 
-### 7.3 唯一缺口：ADC 電壓 rail sensor
+### 7.3 唯一缺口：ADC 電壓 rail sensor（2026-07-30 已定位根因）
 
-- **現象**：測試板 51 的 `ADCSensor` 產出 **0 顆** voltage sensor；原廠板 61 產出 **8~9 顆**（`Volt_CPUP12V`、`Volt_CPUPVCCVNN`、`Volt_HPM_BAT_RTC`、`Volt_CPUAuxP5V`…）。
-- **已排除**：
-  - `adcsensor` process **有存活**（測試板 PID 938、`ExecStart=/usr/libexec/dbus-sensors/adcsensor`）。
-  - EM 也**有 ADC config**（測試板甚至有 9 筆 `Configuration.ADC`，比原廠 8 筆還多）。
-  - **非電源閘控** — 原廠 ADC config 的 `PowerState="Always"`，Off 狀態也該出。
-- **可疑點**：測試板 `adcsensor` journal 為 **「No entries」**（完全沒 log），且 binary 路徑/大小與原廠不同（我方 `/usr/libexec/.../adcsensor` 660488 B vs 原廠 `/usr/bin/adcsensor` 660560 B）。推測是 **adcsensor binary 版本 / config schema 解析差異**，或 **iio ADC 通道（`ast2700-adc0-0`）的 `Index`/`ScaleFactor` 映射對不上**，導致 sensor 未被建立。→ 列為新的待辦（見「六、後續工作」）。
+- **現象**：測試板 51 的 `ADCSensor` 產出 **0 顆** voltage sensor；原廠板 61 產出 **8 顆**（`VCC_BAT`、`Volt_CPUAuxP12V`、`Volt_CPUAuxP1V8`、`Volt_CPUAuxP3V3`、`Volt_CPUAuxP5V`、`Volt_CPUPVCCVNN`、`Volt_HPM_BAT_RTC`、`VCC_RTC_HPM`）。
+- **逐層排除（全部證明我方無問題）**：
+  - **kernel / iio 層一致** — 兩板 `iio:device0 = ast2700-adc0-0`、`in_voltage0~7_raw`、`in_voltage_scale` 完全相同。
+  - **hwmon 路徑一致** — 兩板 `iio_hwmon` 皆在 `/sys/devices/platform/iio-hwmon/hwmon/hwmon3`，有 `in1~9_input`。
+  - **EM config 存在且正確** — 測試板 EM inventory 有 `Vortex_HPM/Volt_CPUP12V`（`Index=1`/`ScaleFactor=0.157`/`Type=ADC`）等 7 顆 + baseboard 1 顆。
+  - `adcsensor` daemon **有存活**（PID 穩定、service active），但 journal **只有 systemd start/stop、無任何 sensor log**。
+- **根因（決定性實測）**：把**原廠板 61 的 `adcsensor` binary + 其相依的私有函式庫 `libshared_sdr.so`** 複製到測試板 51、**用我方 kernel 執行**，**立刻建出 8 顆 ADC 電壓 sensor**（VCC_BAT / Volt_CPUAuxP12V / …）。這證明：
+  - **我方 kernel / iio / hwmon / EM config 全部正常**（原廠 binary 在我方板能正確讀值建 sensor）；
+  - 唯一差異是 **`adcsensor` 執行檔本身** — **PEGA 用的是客製版 adcsensor，相依於私有 `libshared_sdr.so`（IPMI SDR「Sensor Data Record」函式庫，log 可見 `init thresholds with SDR type 0x01`）**，靠 SDR 記錄驅動 ADC sensor 的建立與門檻設定；而**我方 image 內建的是 stock 上游 `dbus-sensors` 的 `adcsensor`，不含這套 SDR 客製邏輯**，因此對同一份 EM ADC config 靜默不建 sensor。
+- **修正方向**：
+  1. **正解**：取得 PEGA/Intel 客製的 `dbus-sensors`（含 SDR 版 adcsensor）與 `libshared_sdr` recipe 原始碼，納入我方 image 重建。
+  2. **暫解（已驗證可行）**：直接把原廠 `adcsensor` + `libshared_sdr.so` 佈署進我方 rofs（實測在我方 kernel 上可正常建 8 顆 sensor）；缺點是純 binary、無源碼、維護與授權需評估。
+  3. 影響範圍小：僅 8 顆 ADC 板級電壓 rail，其餘 **106 顆 sensor（VR/HSC/風扇/溫度）皆正常**。
+- **重點結論**：ADC 缺口**不是我方 kernel/config 的問題**，而是 **dbus-sensors 的 `adcsensor` 版本差異** — PEGA 客製版（SDR-based，依賴 `libshared_sdr.so`）vs 我方 stock 上游版。已用「原廠 binary 在我方 kernel 上跑得出 sensor」決定性證明。
 
-> **比對結論**：同 power-state 逐項比對**可行且已完成**。除了 **ADC 電壓 rail** 這一項外，我方 build 的 sensor 拓樸（hwmon 硬體層 + PSU/VR/HSC/Fan/Temp D-Bus 層）**與原廠參考板完全一致**。
+> **比對結論**：同 power-state 逐項比對**可行且已完成**。除了 **ADC 電壓 rail**（根因＝adcsensor 為 PEGA SDR 客製版、非 kernel/config 問題）外，我方 build 的 sensor 拓樸（hwmon 硬體層 + PSU/VR/HSC/Fan/Temp D-Bus 層，共 106 顆）**與原廠參考板完全一致**。
+
+### 7.4 ADC 補齊兩條路能否 build 成 image 並正確執行（2026-07-30 評估）
+
+針對 7.3 的兩個修正方向，實際查了 build tree 與相依鏈，結論如下：
+
+| 路線 | 可 build 成 image | 可正確執行 | 障礙 |
+|---|---|---|---|
+| **正解**（取源碼重編） | ❌ **現在不行** | — | 整個 build tree（含 `meta-intel-openbmc` / `meta-aspeed-sdk`）**沒有 `libshared_sdr` 或 PEGA 客製 adcsensor 的源碼／recipe**；grep 命中的只是標準 IPMI SDR 標頭（`freeipmi/ipmi-sdr.h`、`intel-ipmi-oem/storagecommands.hpp`），與此私有 lib 無關。**需先向 PEGA/Intel 取得源碼**才可能編。 |
+| **暫解**（打包原廠 binary+lib） | ✅ **可以** | ✅ **已實測 8 顆** | 純 binary blob（`adcsensor` 660 KB + `libshared_sdr.so` 330 KB），需一個 install-only recipe；另需處理 3 個整合點（見下）。 |
+
+**正解（源碼）為何不行**：
+- `grep -rIl "libshared_sdr|shared_sdr"` 掃遍所有 `*.bb/*.bbappend/*.inc/*.cpp/*.hpp` → **零命中**（meta 層完全沒有此 recipe/源碼）。
+- `libshared_sdr.so` 與客製 `adcsensor` 是 **PEGA/Insyde 私有預編譯二進位**，無 source。
+- 結論：**沒源碼就編不出來**；必須先取得 PEGA 客製 `dbus-sensors` + `libshared_sdr` 原始碼，才能走這條路重建。
+
+**暫解（binary）可行的證據 + 需處理的整合點**：
+- 相依鏈滿足 — 實測原廠 `adcsensor` + `libshared_sdr.so` 在**我方 kernel/rootfs** 直接跑，建出 **8 顆 ADC sensor**；其相依（`libstdc++` / `libsystemd` / `libgpiodcxx` / `libboost_coroutine`）板 51 全都有。
+- build 前需處理：
+  1. 現有 `dbus-sensors_%.bbappend` 的 `PACKAGECONFIG = "adcsensor"` 會編出 **stock 版** adcsensor 到 `/usr/libexec/dbus-sensors/adcsensor` → 需讓原廠 binary **覆蓋同路徑**，或移除此 PACKAGECONFIG。
+  2. systemd unit `ExecStart` 路徑需對上原廠 binary 放置位置（原廠是 `/usr/bin/adcsensor`，我方是 `/usr/libexec/dbus-sensors/adcsensor`）。
+  3. **授權／維護風險**：純 binary、無源碼，出貨前需評估 PEGA/Intel 是否允許重散布。
+
+> **本節結論**：**只有「暫解」現在能 build 成 image 並正確執行；「正解」在取得 PEGA 私有源碼前無法 build。** 若短期要看到 ADC sensor，走暫解（install-only recipe + bbappend 調整 + unit 路徑對齊，重燒 mtd4 驗證）；長期正式出貨再向 PEGA/Intel 索取 `libshared_sdr` 源碼走正解。
+
+### 7.5 暫解已實作並驗證通過（2026-07-30 完成）
+
+已依 7.4 的暫解方案落地並在測試板 51 實測成功 — 重燒 mtd4、重開機後 **ADCSensor 產出 8 顆電壓 sensor，與原廠板 61 完全一致**。
+
+**改動內容**：
+1. **新增 install-only recipe** `meta-aspeed-sdk/recipes-phosphor/sensors/adcsensor-prebuilt_1.0.bb`（`LICENSE = "CLOSED"`，不編譯，`do_install` 佈署 3 檔）：
+   - `/usr/bin/adcsensor`（原廠 660 KB binary）
+   - `/usr/lib/libshared_sdr.so`（原廠 330 KB 私有函式庫）
+   - `/usr/lib/systemd/system/xyz.openbmc_project.adcsensor.service`（`ExecStart=/usr/bin/adcsensor`）
+   - blob 打包需放寬 QA：`INSANE_SKIP = "already-stripped ldflags libdir textrel file-rdeps dev-so"`、`INHIBIT_PACKAGE_STRIP/SYSROOT_STRIP/DEBUG_SPLIT = "1"`、`FILES:${PN}-dev = ""`（避免 `.so` 被分到 `-dev` 造成 `dev-elf` 失敗）。
+2. **調整 `dbus-sensors_%.bbappend`** — 用 `PACKAGECONFIG:remove = "adcsensor"` 停掉 stock 版（`openbmc-meta-intel` 的 bbappend 會用 `PACKAGECONFIG += "adcsensor"` 加回，故必須用 `:remove` 最後套用才會贏），並 `RDEPENDS:${PN}:append:aspeed-g7 = " adcsensor-prebuilt"` 把 prebuilt 拉進 image。重建後確認 meson 為 `-Dadc=disabled`、`packages-split` 不再含 stock `adcsensor`，解除與 prebuilt 的檔案衝突（`check_data_file_clashes`）。
+
+**驗證結果（板 51 重燒 mtd4 + reboot 後）**：
+
+| 項目 | 結果 |
+|---|---|
+| `adcsensor.service` | `active`，`ExecStart=/usr/bin/adcsensor`（PID 942） |
+| ADCSensor D-Bus voltage 物件 | **8 顆**（`VCC_BAT`、`VCC_RTC_HPM`、`Volt_CPUAuxP12V`、`Volt_CPUAuxP1V8`、`Volt_CPUAuxP3V3`、`Volt_CPUAuxP5V`、`Volt_CPUPVCCVNN`、`Volt_HPM_BAT_RTC`） |
+| 讀值抽驗 | `Volt_CPUAuxP12V ≈ 10.93 V`、`Volt_CPUAuxP3V3 ≈ 3.32 V`、`VCC_BAT ≈ 0.026 V`（合理） |
+| 其他 sensor 無回歸 | PSUSensor **88**、HwmonTempSensor **10**、FanSensor **8**（與改動前一致） |
+
+> **本節結論**：暫解**已完成並驗證** — 測試板 51 的 sensor 由 106 顆補齊為 **114 顆**（+8 顆 ADC）。惟 8 顆 ADC 之中有 **2 顆命名／設定與原廠不一致**（`VCC_BAT`/`VCC_RTC_HPM` vs 原廠 `Volt_BMC_BAT_RTC`／並擠掉 `Volt_CPUP12V`），已於 7.6 修正對齊。唯一保留事項為出貨前的 **binary blob 授權評估**；長期仍建議向 PEGA/Intel 取得 `libshared_sdr` 源碼走正解。
+
+### 7.6 ADC 命名與 EM 快取對齊原廠（2026-07-30 完成）
+
+7.5 完成後逐一比對兩板 sensor 物件路徑，發現 **總數雖同（各 115、ADC 各 8），但 ADC 有 2 顆命名／channel 對不上**。根因與修正如下：
+
+**問題定位**（來源全在 EntityManager config，非 binary/kernel）：
+- 差異只在 [ast2700-dcscm.json](AST2700/firmware.bmc.openbmc.yocto.openbmc-ast2700/meta-aspeed-sdk/meta-aspeed-pfr/meta-ast2700-pfr/recipes-phosphor/configuration/entity-manager/ast2700-dcscm.json)（`VORTEX-HPM.json` 兩板 byte-for-byte 相同）。
+- 原廠 dcscm 只定義 **1 筆** ADC：`Volt_BMC_BAT_RTC`（`Index 0`、`ScaleFactor 0.333`、`BridgeGpio P3V_BAT_ADC_EN`、`PollRate 60`）。
+- 我方 dcscm 定義 **2 筆**：`VCC_BAT`（Index 0）+ `VCC_RTC_HPM`（Index 1），且 `ScaleFactor 1`、無 BridgeGpio。
+- 後果：① 我方多出 `VCC_BAT`/`VCC_RTC_HPM`；② `VCC_RTC_HPM` 佔用 **Index 1**，把 `VORTEX-HPM.json` 裡 Index 1 的 `Volt_CPUP12V` **擠掉** → 我方少了 `Volt_CPUP12V`。
+
+**修正動作**：
+1. **改 config** — 把 [ast2700-dcscm.json](AST2700/firmware.bmc.openbmc.yocto.openbmc-ast2700/meta-aspeed-sdk/meta-aspeed-pfr/meta-ast2700-pfr/recipes-phosphor/configuration/entity-manager/ast2700-dcscm.json) 的兩筆 ADC（`VCC_BAT`+`VCC_RTC_HPM`）換成原廠**單筆** `Volt_BMC_BAT_RTC`（含 `ScaleFactor 0.333`、`BridgeGpio`、`PollRate 60`、threshold 3.3/3.15/2.85/2.7）。
+2. **重建** — `bitbake entity-manager -c cleansstate` 後重組 `obmc-phosphor-image`（唯一 ERROR 為良性 `do_generate_static` FIT-too-large 2848 bytes，`Tasks Summary: all succeeded`；rootfs 內 config 已確認只剩 `Volt_BMC_BAT_RTC`）。
+3. **重燒＋重開機** — rofs squashfs（57.2 MB，時間戳 20260730063141）scp 到板 51，`flashcp -v /tmp/rofs.new /dev/mtd4`（Erase/Write/Verify 100%，rc=0），`systemctl reboot -f`。
+4. **清 EM 持久化快取（關鍵）** — 重開機後 sensor 仍顯示舊名。根因：EntityManager 把探測結果快取到 **`/var/configuration/system.json`**（位於 `/var` overlay 持久層），重開機直接讀快取而非重新探測更新後的 config。刪除該檔並 `systemctl restart EntityManager` → 快取重生為 `Volt_BMC_BAT_RTC`，再 restart `adcsensor`。
+
+**驗證結果（對齊原廠）**：
+
+| 項目 | 板 51（我方） | 板 61（原廠） |
+|---|---|---|
+| ADC 8 顆名稱 | `diff` **完全一致**（`Volt_BMC_BAT_RTC`、`Volt_CPUAuxP12V/P1V8/P3V3/P5V`、`Volt_CPUP12V`、`Volt_CPUPVCCVNN`、`Volt_HPM_BAT_RTC`） | 同左 |
+| `Volt_BMC_BAT_RTC` 讀值 | **3.048 V**（重啟後 BridgeGpio SetupTime/PollRate 致能有 ~1 週期暫態 `nan`，穩定後正常） | 3.042 V |
+| `Volt_CPUP12V` / `Volt_CPUAuxP3V3` | 11.55 V / 3.32 V | 一致 |
+| sensor 總數 | ADC 8 / PSU 88 / HwmonTemp 10 / Fan 8（無回歸） | 同左 |
+
+> **本節結論**：ADC **8 顆已逐字對齊原廠且讀值一致**；測試板 51 與原廠參考板 61 的 sensor 命名／數量**完全相同**。日後任何 EM config 變更需一併清除 `/var/configuration/system.json` 快取才會生效（或走完整 factory-reset）。
 
 ---
 
