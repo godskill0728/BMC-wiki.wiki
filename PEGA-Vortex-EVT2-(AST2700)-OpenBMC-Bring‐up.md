@@ -252,9 +252,54 @@ grep -c '^l' /tmp/pega_rofs_list.txt   # 符號連結 2002
 - [x] VR 專用格式修正 — `isl68137` 已支援 `raa229141`（改用 `raa_dmpvr2_2rail_pmbus` LINEAR variant）
 - [x] **mp5990 × 2（bus57）補齊** — 自寫獨立 `i2c-mux-pca9641` driver（正確仲裁協定），bus57 下游連通、mp5990×2 開機自動綁定並讀到有效值（hwmon 18→21，與原廠板一致）
 - [x] **mp5990 D-Bus 曝露** — 已自動上線（`PSUSensor` service 下 `PDBVR0/PDBVR1`，Volt/Curr/Pwr/Temp 均有效、`Functional=true`）
-- [ ] 與原廠板（10.227.96.61 / 10.89.89.24）**同 power state 下逐項比對**補齊（注意：原廠板 host power OFF 時 sensor tree 會歸零，需兩板同狀態才可比對）
+- [x] **與原廠板同 power state 下逐項比對**（2026-07-30 完成，三板皆 `Chassis=Off / Host=Off` 同狀態）— 詳見「七、跨板同 power-state 逐項比對」。**硬體層（hwmon 21、VR/HSC/fan/temp i2c 綁定）與 PSUSensor(88)/HwmonTemp(10)/Fan(8) D-Bus sensor 三板 100% 一致**；比對出**唯一殘留缺口：ADC 電壓 rail sensor（我方 0 顆 vs 原廠 8~9 顆）**。
+- [ ] **（新缺口）ADCSensor 補齊** — 我方 `adcsensor` 有跑（PID 存活）、EM 也有 9 筆 ADC config，但產出 0 顆 voltage sensor；原廠產出 8~9 顆（`Volt_CPUP12V`/`Volt_CPUPVCCVNN`/`Volt_CPUAuxP5V`…，`PowerState=Always` 非電源閘控）。疑為 adcsensor binary 版本/config schema 或 iio 通道映射差異，待進一步診斷。
 - [ ] 完整 image（含 u-boot）一致性驗證（出貨前）
 - [ ] 改動 commit 進版控
+
+---
+
+## 七、跨板同 power-state 逐項比對（2026-07-30）
+
+> 先前擔心「原廠板 host power OFF 時 sensor tree 會歸零、無法比對」。實測發現：**三板現在剛好都在同一狀態 `Chassis=PowerState.Off / Host=HostState.Off`**，且原廠板在待機電下 VR/HSC 讀值依舊有效，因此**可以直接做同 power-state 逐項比對**。
+
+**受測板**：測試板 `10.227.96.51`（我方 build `oks-0.0.0`）vs 原廠參考板 `10.227.96.61`、`10.89.89.24`（`0.10.00`）。三板 power state 一致（皆 Off）。
+
+### 7.1 硬體層（kernel hwmon / i2c 綁定）— 三板 100% 一致
+
+| 項目 | 測試板 51 | 原廠板 61 | 原廠板 24 |
+|---|---|---|---|
+| hwmon 總數 | **21** | 21 | 21 |
+| `isl68137`（raa229141 VR） | `3-0060/62/64/66`（4） | 同 | 同 |
+| `mp9945` VR | `3-0070/71`（2） | 同 | 同 |
+| `mp5990` HSC | `57-0003/57-0005`（2） | 同 | 同 |
+| `nct7363` | `18-0023`（1） | 同 | 同 |
+| `lm75`/tmp75 | 9 | 9 | 9 |
+| bus57 仲裁器 driver | **`pca9641`**（我方獨立 driver） | `pca9541`（原廠私補） | `pca9541` |
+
+> 唯一差異是仲裁器綁的 **driver 名稱**（我方 `pca9641` vs 原廠私補 `pca9541`），但兩者結果等效 — bus57 皆連通、mp5990×2 皆綁定。硬體 sensor 拓樸完全對齊。
+
+### 7.2 D-Bus sensor 層 — VR/HSC/Fan/Temp 一致，ADC 有缺口
+
+| D-Bus service | 測試板 51 | 原廠板 61 | 判定 |
+|---|---|---|---|
+| `PSUSensor`（VR+HSC 電壓/電流/功率/溫度） | **88** | 88 | ✅ 一致 |
+| `HwmonTempSensor` | **10** | 10 | ✅ 一致 |
+| `FanSensor` | **8** | 8 | ✅ 一致 |
+| `ADCSensor`（SoC ADC 電壓 rail） | **0** | **9** | ❌ **缺口** |
+| voltage 類總數 | 22 | 30 | 差 ≈ ADC 的 8~9 顆 |
+| VR/HSC 命名 | `HPMVR0~5` + `PDBVR0/1` | 同 | ✅ 一致 |
+
+### 7.3 唯一缺口：ADC 電壓 rail sensor
+
+- **現象**：測試板 51 的 `ADCSensor` 產出 **0 顆** voltage sensor；原廠板 61 產出 **8~9 顆**（`Volt_CPUP12V`、`Volt_CPUPVCCVNN`、`Volt_HPM_BAT_RTC`、`Volt_CPUAuxP5V`…）。
+- **已排除**：
+  - `adcsensor` process **有存活**（測試板 PID 938、`ExecStart=/usr/libexec/dbus-sensors/adcsensor`）。
+  - EM 也**有 ADC config**（測試板甚至有 9 筆 `Configuration.ADC`，比原廠 8 筆還多）。
+  - **非電源閘控** — 原廠 ADC config 的 `PowerState="Always"`，Off 狀態也該出。
+- **可疑點**：測試板 `adcsensor` journal 為 **「No entries」**（完全沒 log），且 binary 路徑/大小與原廠不同（我方 `/usr/libexec/.../adcsensor` 660488 B vs 原廠 `/usr/bin/adcsensor` 660560 B）。推測是 **adcsensor binary 版本 / config schema 解析差異**，或 **iio ADC 通道（`ast2700-adc0-0`）的 `Index`/`ScaleFactor` 映射對不上**，導致 sensor 未被建立。→ 列為新的待辦（見「六、後續工作」）。
+
+> **比對結論**：同 power-state 逐項比對**可行且已完成**。除了 **ADC 電壓 rail** 這一項外，我方 build 的 sensor 拓樸（hwmon 硬體層 + PSU/VR/HSC/Fan/Temp D-Bus 層）**與原廠參考板完全一致**。
 
 ---
 
