@@ -1,4 +1,4 @@
-# PEGA Vortex EVT2 (AST2700) OpenBMC Bring-up 進度報告
+# PEGA Vortex EVT2 (AST2700) OpenBMC Bring-up
 
 **日期**：2026-07-22（初版）／**2026-07-29 更新**（VR sensor 自動上線、mp5990/bus57 補齊）
 **板子**：PEGA Vortex EVT2 / AST2700A1-DCSCM
