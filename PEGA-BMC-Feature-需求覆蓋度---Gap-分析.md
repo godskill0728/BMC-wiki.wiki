@@ -18,17 +18,19 @@
 
 ## 一、需求 vs 現況 — 差異總表
 
-| # | 需求 Feature | 狀態 | 現況佐證 | 還差什麼 |
-|---|---|---|---|---|
-| 1 | **VR Manager**（VR 遙測 + OEM provision 端點） | ⚠️ 部分 | VR sensor 遙測可讀（HPMVR0–5 Vout/Iout/Pout/Temp） | 缺 **OEM Redfish 端點來 provision/設定 VR**（`Managers/bmc` 的 `Oem` 為空） |
-| 2 | **平台 FW 版本追蹤**（BMC/BIOS/FRU/SDR/CPLD/VR） | ⚠️ 部分 | FirmwareInventory 有 BIOS、CPLD(HPM0/SCM)、AFM、ROT、BMC(recovery) | `bios_active` 版本 = `NA`（值未填）；**缺 VR FW 版本、SDR、FRU 版本**；未見 `bmc_active`（只有 recovery） |
-| 3 | **SEL** | ✅ 完成 | EventLog **2395 筆**，可 GET | — |
-| 4 | **完整 HW Inventory**（CPU/DIMM/Storage/PCIe/USB/FRU/PSU） | ❌ 大缺口 | `Memory`/`Processors`/`Storage`/`PCIeDevices` **皆 0 筆** | 全部未填；USB、各裝置 FRU、PSU inventory 皆無 → 需 **host 上電 + SMBIOS/PECI collector** |
-| 5 | **CUPS 遙測**（cpu/mem/io 使用率） | ⚠️ 部分 | 8 顆 `utilization_*` 虛擬 sensor 介面在 | `Reading = null`（無數據）→ 需 host 跑起來 + bmc_collector 對接 |
-| 6 | **All Sensors**（電壓/電流/溫度/風扇/PSU…） | ✅ 完成 | 已暴露 **105 顆**實體 sensor（見 v2 報告 §三） | — |
-| 7 | **SOL** | ✅ 大致完成 | obmc-console SOL（ttyS2/ttyS7）在跑、SessionService 存在 | 建議實測 `ipmitool sol activate` 收尾驗證 |
-| 8 | **Autonomous Crashdump (ACD)** | ⚠️ 部分 | Crashdump LogService 端點在 | Entries **0 筆**；需 host + 觸發驗證，GNR 的 PMT crashlog 未驗 |
-| 9 | **Platform Health & Status** | ⚠️ 部分 | `Systems/system`、Chassis 狀態、Sensors 都有 | 傳統 `Chassis/Thermal`、`Chassis/Power` 端點回 **not found**（新版改用 Sensors/ThermalSubsystem）；`ipmitool fru` 需另驗 |
+> 精簡總表（現況佐證與端點細節見 §二）。
+
+| # | Feature | 狀態 | 缺口摘要 |
+|:-:|---|:-:|---|
+| 1 | VR Manager | ⚠️ 部分 | 缺 VR provision OEM 端點 |
+| 2 | FW 版本追蹤 | ⚠️ 部分 | BIOS 版本=NA；缺 VR/SDR/FRU 版本 |
+| 3 | SEL | ✅ 完成 | — |
+| 4 | 完整 HW Inventory | ❌ 大缺口 | Mem/CPU/Storage/PCIe 皆 0；需 collector |
+| 5 | CUPS 遙測 | ⚠️ 部分 | 介面在，Reading=null |
+| 6 | All Sensors | ✅ 完成 | — |
+| 7 | SOL | ✅ 大致完成 | 待實測收尾 |
+| 8 | ACD Crashdump | ⚠️ 部分 | 端點在，Entries=0 |
+| 9 | Platform Health | ⚠️ 部分 | Thermal/Power 舊端點 not found |
 
 ---
 
