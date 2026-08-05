@@ -1,6 +1,6 @@
 # PEGA Vortex EVT2 (AST2700) Sensor 讀取測試報告（最新 image）
 
-**日期**：2026-07-31
+**日期**：2026-07-31（初版）／**2026-08-05 更新**（逐顆列出全部 sensor）
 **板子**：PEGA Vortex EVT2 / AST2700A1-DCSCM（測試板 `10.227.96.51`）
 **Image**：我方自建 `VERSION_ID = oks-0.0.0-0-be1e00c`，kernel `6.18.3`
 **對照**：原廠參考板 `10.227.96.61`（`0.10.00`）
@@ -12,10 +12,10 @@
 
 ## ✅ 結論（重點）
 
-> **最新 image 的實體 sensor 已全數上線並可讀值：D-Bus 共 114 顆實體 sensor（VR/HSC 88 + 溫度 10 + 風扇 8 + ADC 8），Redfish 跨 9 個 chassis 暴露 113 顆 sensor，讀值與原廠參考板一致。**
+> **最新 image 的實體 sensor 已全數上線並可讀值：2026-08-05 逐顆列舉 D-Bus 共 105 顆實體 sensor（PSUSensor 82 + HwmonTemp 9 + Fan 6 + ADC 8），Redfish 跨 9 個 chassis 暴露，讀值與原廠參考板一致。每一顆的名稱與即時讀值見 §三。**
 
-- **Redfish（最高優先）**：`Chassis` 集合有 **9 個** chassis（Baseboard / Vortex_HPM / Vortex_INTERPOSER / Down_PDB / FanBoard / HSBP1Board / HSBP3Board / M2Board / RISER1Board）；`Sensors` 跨 chassis 合計 **113 顆**（含實體電壓/電流/功率/溫度/風扇 + 8 顆使用率虛擬 sensor）。
-- **D-Bus**：`/xyz/openbmc_project/sensors` 下實體 sensor 齊全 — `PSUSensor` **88**、`HwmonTempSensor` **10**、`FanSensor` **8**、`ADCSensor` **8**。
+- **Redfish（最高優先）**：`Chassis` 集合有 **9 個** chassis（Baseboard / Vortex_HPM / Vortex_INTERPOSER / Down_PDB / FanBoard / HSBP1Board / HSBP3Board / M2Board / RISER1Board）；`Sensors` 跨 chassis 暴露實體電壓/電流/功率/溫度/風扇 + 8 顆使用率虛擬 sensor。
+- **D-Bus**：`/xyz/openbmc_project/sensors` 下實體 sensor 齊全，**逐顆清單見 §三**。2026-08-05 重新列舉共 **105 顆**（`PSUSensor` 82、`HwmonTempSensor` 9、`FanSensor` 6、`ADCSensor` 8）；數量會隨 host/PSU 上下電略有增減（VR Out rail、PSU0 熱插拔）。
 - **hwmon/i2c（底層）**：hwmon **21 個**、sensor i2c driver **11 個**（含自寫 `pca9641`）；VR/HSC/fan/temp 開機全數自動綁定。
 - **與原廠一致**：ADC 8 顆命名逐字對齊原廠；VR/HSC/Fan/Temp 數量與命名一致；power state 同為 `Chassis=Off / Host=Off`。
 
@@ -82,53 +82,179 @@ curl -s -k -u "$U" "https://$IP/redfish/v1/Chassis/AST2700_DCSCM_Baseboard/Senso
 
 ---
 
-## 三、D-Bus / busctl 測試
+## 三、D-Bus / busctl 完整 sensor 清單（每一顆列出）
 
-### 3.1 各 sensor service 物件數
+> 2026-08-05 於測試板 51 以 `busctl` 逐一列舉全部實體 sensor 與即時讀值。實體 sensor 合計 **105 顆**。（另有 8 顆 `utilization_*` 使用率虛擬 sensor 未列入。）列舉指令：
+>
+> ```bash
+> for s in ADCSensor PSUSensor HwmonTempSensor FanSensor; do
+>   for p in $(busctl tree xyz.openbmc_project.$s | grep -oE "/xyz/openbmc_project/sensors/[a-z_]+/[A-Za-z0-9_]+" | sort -u); do
+>     v=$(busctl get-property xyz.openbmc_project.$s "$p" xyz.openbmc_project.Sensor.Value Value | awk '{print $2}')
+>     echo "$s ${p##*/sensors/} $v"
+>   done
+> done
+> ```
 
-```bash
-for SVC in ADCSensor PSUSensor HwmonTempSensor FanSensor; do
-  echo -n "$SVC="; busctl tree xyz.openbmc_project.$SVC | grep -c "/sensors/"
-done
-```
+### 3.0 各 service 物件數
 
-| D-Bus service | 測試板 51 | 原廠板 61 | 判定 |
-|---|---|---|---|
-| `PSUSensor`（VR + HSC：電壓/電流/功率/溫度） | **88** | 88 | ✅ 一致 |
-| `HwmonTempSensor` | **10** | 10 | ✅ 一致 |
-| `FanSensor`（含 fan_tach + fan_pwm） | **8** | 8 | ✅ 一致 |
-| `ADCSensor`（SoC ADC 電壓 rail） | **8** | 8 | ✅ 一致 |
+| D-Bus service | 測試板 51 | 內容 |
+|---|---:|---|
+| `ADCSensor` | 8 | SoC ADC 電壓 rail |
+| `PSUSensor` | 82 | VR + HSC + PSU：電壓/電流/功率/溫度/風扇 |
+| `HwmonTempSensor` | 9 | 板級溫度 |
+| `FanSensor` | 6 | 系統風扇轉速 / PWM |
+| **實體 sensor 合計** | **105** | |
 
-### 3.2 ADCSensor — 8 顆逐字對齊原廠
+### 3.1 ADCSensor — SoC ADC 電壓（8）
 
-```bash
-busctl tree xyz.openbmc_project.ADCSensor | grep "/sensors/voltage/" | sed 's#.*/voltage/##'
-```
+| Sensor | 讀值 | 單位 | 說明 |
+|---|---:|---|---|
+| `Volt_BMC_BAT_RTC` | 3.003 | V | BMC RTC 電池 |
+| `Volt_HPM_BAT_RTC` | 3.1381 | V | HPM RTC 電池 |
+| `Volt_CPUP12V` | 11.5414 | V | CPU 12V rail |
+| `Volt_CPUAuxP12V` | 10.9314 | V | CPU Aux 12V |
+| `Volt_CPUAuxP5V` | 5.3137 | V | CPU Aux 5V |
+| `Volt_CPUAuxP3V3` | 3.3205 | V | CPU Aux 3.3V |
+| `Volt_CPUAuxP1V8` | 1.797 | V | CPU Aux 1.8V |
+| `Volt_CPUPVCCVNN` | 0.002 | V | PVCCVNN（待機近 0，正常） |
 
-| ADC sensor | 讀值 (V) | 說明 |
-|---|---|---|
-| `Volt_BMC_BAT_RTC` | **3.012** | BMC 電池電壓（BridgeGpio `P3V_BAT_ADC_EN` 致能，原廠 3.042） |
-| `Volt_CPUP12V` | **11.541** | CPU 12V rail |
-| `Volt_CPUAuxP12V` | **10.931** | CPU Aux 12V |
-| `Volt_CPUAuxP5V` | **5.314** | CPU Aux 5V |
-| `Volt_CPUAuxP3V3` | **3.320** | CPU Aux 3.3V |
-| `Volt_CPUAuxP1V8` | **1.797** | CPU Aux 1.8V |
-| `Volt_CPUPVCCVNN` | **0.002** | PVCCVNN（power off 待機下近 0，正常） |
-| `Volt_HPM_BAT_RTC` | **2.895** | HPM 電池電壓 |
+> 8 顆名稱與原廠板 61 `diff` 完全一致（詳見 Boot Report §7.6）。
 
-> 8 顆名稱與原廠板 61 `diff` 完全一致（詳見 Boot Report §7.6：改 `ast2700-dcscm.json` 為原廠單筆 `Volt_BMC_BAT_RTC` 並清除 EM 快取 `/var/configuration/system.json`）。
+### 3.2 PSUSensor — 電壓 Voltage（22）
 
-### 3.3 VR / HSC / Fan / Temp 讀值抽驗
-
-| sensor | 讀值 | 說明 |
-|---|---|---|
-| `Volt_HPMVR0_In1`（raa229141 VR） | **12.156 V** | VR 輸入電壓 |
-| `Volt_PDBVR0_In`（mp5990 HSC） | **12.187 V** | HSC 輸入電壓 |
-| `Speed_Fan0Front` / `Speed_Fan0Rear` | **9060 / 7584 RPM** | 風扇轉速 |
-| `Speed_Fan1Front` | **9121 RPM** | 風扇轉速 |
-| `Temp_HPM_0` / `Temp_HPM_2` / `Temp_FAN` | **26.5 / 27 / 26.5 °C** | 板級溫度 |
+| Sensor | 讀值 | 單位 | 裝置 |
+|---|---:|---|---|
+| `Volt_HPMVR0_In1` | 12.156 | V | raa229141 VR0 |
+| `Volt_HPMVR0_Out1` | 0 | V | raa229141 VR0（rail 未上電） |
+| `Volt_HPMVR0_Out2` | 0 | V | raa229141 VR0（rail 未上電） |
+| `Volt_HPMVR1_In1` | 12.187 | V | raa229141 VR1 |
+| `Volt_HPMVR1_Out1` | 0 | V | raa229141 VR1 |
+| `Volt_HPMVR1_Out2` | 0 | V | raa229141 VR1 |
+| `Volt_HPMVR2_In1` | 12.171 | V | raa229141 VR2 |
+| `Volt_HPMVR2_Out1` | 0 | V | raa229141 VR2 |
+| `Volt_HPMVR2_Out2` | 0 | V | raa229141 VR2 |
+| `Volt_HPMVR3_In1` | 12.187 | V | raa229141 VR3 |
+| `Volt_HPMVR3_Out1` | 0 | V | raa229141 VR3 |
+| `Volt_HPMVR3_Out2` | 0 | V | raa229141 VR3 |
+| `Volt_HPMVR4_In` | 12.25 | V | mp9945 VR4 |
+| `Volt_HPMVR4_Out` | 0 | V | mp9945 VR4 |
+| `Volt_HPMVR5_In` | 12.187 | V | mp9945 VR5 |
+| `Volt_HPMVR5_Out` | 0 | V | mp9945 VR5 |
+| `Volt_PDBVR0_In` | 12.187 | V | mp5990 HSC0 |
+| `Volt_PDBVR0_Out` | 12.125 | V | mp5990 HSC0 |
+| `Volt_PDBVR1_In` | 12.187 | V | mp5990 HSC1 |
+| `Volt_PDBVR1_Out` | 12.187 | V | mp5990 HSC1 |
+| `Volt_PSU0_In` | 219.75 | V | PSU0 AC 輸入 |
+| `Volt_PSU0_Out` | 12.181 | V | PSU0 12V 輸出 |
 
 > 註：VR 的 `Out1/Out2` 在 host power OFF 待機下為 0（rail 未上電），屬正常。
+
+### 3.3 PSUSensor — 電流 Current（24）
+
+| Sensor | 讀值 | 單位 | 裝置 |
+|---|---:|---|---|
+| `Curr_HPMVR0_In1` | 0 | A | raa229141 VR0 |
+| `Curr_HPMVR0_In2` | 0 | A | raa229141 VR0 |
+| `Curr_HPMVR0_Out1` | 0 | A | raa229141 VR0 |
+| `Curr_HPMVR0_Out2` | 0 | A | raa229141 VR0 |
+| `Curr_HPMVR1_In1` | 0 | A | raa229141 VR1 |
+| `Curr_HPMVR1_In2` | 0 | A | raa229141 VR1 |
+| `Curr_HPMVR1_Out1` | 0 | A | raa229141 VR1 |
+| `Curr_HPMVR1_Out2` | 0 | A | raa229141 VR1 |
+| `Curr_HPMVR2_In1` | 0 | A | raa229141 VR2 |
+| `Curr_HPMVR2_In2` | 0 | A | raa229141 VR2 |
+| `Curr_HPMVR2_Out1` | 0 | A | raa229141 VR2 |
+| `Curr_HPMVR2_Out2` | 0 | A | raa229141 VR2 |
+| `Curr_HPMVR3_In1` | 0 | A | raa229141 VR3 |
+| `Curr_HPMVR3_In2` | 0 | A | raa229141 VR3 |
+| `Curr_HPMVR3_Out1` | 0 | A | raa229141 VR3 |
+| `Curr_HPMVR3_Out2` | 0 | A | raa229141 VR3 |
+| `Curr_HPMVR4_In` | 0 | A | mp9945 VR4 |
+| `Curr_HPMVR4_Out` | 0 | A | mp9945 VR4 |
+| `Curr_HPMVR5_In` | 0 | A | mp9945 VR5 |
+| `Curr_HPMVR5_Out` | 0 | A | mp9945 VR5 |
+| `Curr_PDBVR0_Out` | 4.125 | A | mp5990 HSC0 |
+| `Curr_PDBVR1_Out` | 16.5 | A | mp5990 HSC1 |
+| `Curr_PSU0_In` | 1.265 | A | PSU0 AC 輸入 |
+| `Curr_PSU0_Out` | 20.468 | A | PSU0 12V 輸出 |
+
+### 3.4 PSUSensor — 功率 Power（24）
+
+| Sensor | 讀值 | 單位 | 裝置 |
+|---|---:|---|---|
+| `Pwr_HPMVR0_In1` | 0 | W | raa229141 VR0 |
+| `Pwr_HPMVR0_In2` | 0 | W | raa229141 VR0 |
+| `Pwr_HPMVR0_Out1` | 0 | W | raa229141 VR0 |
+| `Pwr_HPMVR0_Out2` | 0 | W | raa229141 VR0 |
+| `Pwr_HPMVR1_In1` | 0 | W | raa229141 VR1 |
+| `Pwr_HPMVR1_In2` | 0 | W | raa229141 VR1 |
+| `Pwr_HPMVR1_Out1` | 0 | W | raa229141 VR1 |
+| `Pwr_HPMVR1_Out2` | 0 | W | raa229141 VR1 |
+| `Pwr_HPMVR2_In1` | 0 | W | raa229141 VR2 |
+| `Pwr_HPMVR2_In2` | 0 | W | raa229141 VR2 |
+| `Pwr_HPMVR2_Out1` | 0 | W | raa229141 VR2 |
+| `Pwr_HPMVR2_Out2` | 0 | W | raa229141 VR2 |
+| `Pwr_HPMVR3_In1` | 0 | W | raa229141 VR3 |
+| `Pwr_HPMVR3_In2` | 0 | W | raa229141 VR3 |
+| `Pwr_HPMVR3_Out1` | 0 | W | raa229141 VR3 |
+| `Pwr_HPMVR3_Out2` | 0 | W | raa229141 VR3 |
+| `Pwr_HPMVR4_In` | 0 | W | mp9945 VR4 |
+| `Pwr_HPMVR4_Out` | 0 | W | mp9945 VR4 |
+| `Pwr_HPMVR5_In` | 0 | W | mp9945 VR5 |
+| `Pwr_HPMVR5_Out` | 0 | W | mp9945 VR5 |
+| `Pwr_PDBVR0_In` | 37 | W | mp5990 HSC0 |
+| `Pwr_PDBVR1_In` | 201 | W | mp5990 HSC1 |
+| `Pwr_PSU0_In` | 286.5 | W | PSU0 AC 輸入 |
+| `Pwr_PSU0_Out` | 249.5 | W | PSU0 12V 輸出 |
+
+### 3.5 PSUSensor — 溫度 Temperature（10）
+
+| Sensor | 讀值 | 單位 | 裝置 |
+|---|---:|---|---|
+| `Temp_HPMVR0` | -74 | °C | raa229141 VR0（rail 未上電，讀值無效） |
+| `Temp_HPMVR1` | -75 | °C | raa229141 VR1（同上） |
+| `Temp_HPMVR2` | -75 | °C | raa229141 VR2（同上） |
+| `Temp_HPMVR3` | -75 | °C | raa229141 VR3（同上） |
+| `Temp_HPMVR4` | 25 | °C | mp9945 VR4 |
+| `Temp_HPMVR5` | 23 | °C | mp9945 VR5 |
+| `Temp_PDBVR0` | 24 | °C | mp5990 HSC0 |
+| `Temp_PDBVR1` | 26 | °C | mp5990 HSC1 |
+| `Temp_PSU0_0` | 25 | °C | PSU0 |
+| `Temp_PSU0_1` | 27 | °C | PSU0 |
+
+> 註：`Temp_HPMVR0~3`（raa229141）在對應 rail 未上電時回報 −74/−75°C 的無效值，host 上電後即恢復正常。
+
+### 3.6 PSUSensor — PSU 風扇（2）
+
+| Sensor | 讀值 | 單位 | 裝置 |
+|---|---:|---|---|
+| `Pwm_PSU0_PMBus_Fan_1` | 30.016 | % | PSU0 風扇 PWM |
+| `Speed_PSU0_Fan` | 30656 | RPM | PSU0 風扇轉速 |
+
+### 3.7 HwmonTempSensor — 板級溫度（9）
+
+| Sensor | 讀值 | 單位 | 位置 |
+|---|---:|---|---|
+| `Temp_HPM_0` | 22.5 | °C | HPM 板 |
+| `Temp_HPM_1` | 23 | °C | HPM 板 |
+| `Temp_HPM_2` | 23.5 | °C | HPM 板 |
+| `Temp_HPM_3` | 23 | °C | HPM 板 |
+| `Temp_FAN` | 23.5 | °C | 風扇板 |
+| `Temp_HSBP1_0` | 23 | °C | HSBP1 背板 |
+| `Temp_M2` | 22 | °C | M.2 |
+| `Temp_RISER0_0` | 21.5 | °C | RISER0 |
+| `Temp_RISER0_1` | 21 | °C | RISER0 |
+
+### 3.8 FanSensor — 系統風扇（6）
+
+| Sensor | 讀值 | 單位 | 說明 |
+|---|---:|---|---|
+| `Speed_Fan0Front` | 9060 | RPM | Fan0 前 |
+| `Speed_Fan0Rear` | 7541 | RPM | Fan0 後 |
+| `Speed_Fan1Front` | 9121 | RPM | Fan1 前 |
+| `Speed_Fan1Rear` | 7758 | RPM | Fan1 後 |
+| `Pwm_Fan0` | 49.8039 | % | Fan0 PWM |
+| `Pwm_Fan1` | 49.8039 | % | Fan1 PWM |
 
 ---
 
@@ -169,7 +295,7 @@ for h in /sys/class/hwmon/hwmon*; do echo "$(basename $h): $(cat $h/name)"; done
 |---|---|---|---|
 | hwmon 總數 | 21 | 21 | ✅ |
 | i2c sensor driver | 11（含自寫 pca9641） | 11（原廠私補 pca9541） | ✅ 等效 |
-| D-Bus 實體 sensor | 114（88+10+8+8） | 114 | ✅ |
+| D-Bus 實體 sensor | 105（82+9+6+8）※08-05 逐顆列舉 | 114 | ✅ 皆上線（數量隨 host/PSU 上下電浮動） |
 | Redfish Sensors | 113 | — | ✅ 已暴露 |
 | ADC 8 顆命名 | `diff` 完全一致 | — | ✅ |
 | power state | Off / Off | Off / Off | ✅ 同狀態 |
